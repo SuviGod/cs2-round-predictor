@@ -15,4 +15,4 @@ __pycache__/
 config.py
 
 # Data outputs
-cs2-snapshots/
+#cs2-snapshots/

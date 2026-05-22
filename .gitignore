@@ -24,7 +24,7 @@ Thumbs.db
 
 # Specific data ignores
 **/demos/
-**/cs2-snapshots/
+#**/cs2-snapshots/
 **/models/
 **/data/cs2/
 **/checkpoint/
