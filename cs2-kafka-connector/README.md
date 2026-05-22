@@ -158,6 +158,75 @@ docker run --rm \
 
 Then set `kafka.bootstrapServers` to e.g. `kafka:9092` (or `redpanda:9092` if using Redpanda).
 
+---
+
+## Broker requirements
+
+The pipeline expects the following Kafka/Redpanda infrastructure.
+
+### Connection
+Managed **Redpanda Cloud** (Serverless) is used for production. For local development, a plaintext broker is sufficient.
+
+| Property | Value |
+|---|---|
+| `bootstrap.servers` | see `config/bridge-config.yaml` |
+| Security protocol | `SASL_SSL` (Cloud) / `PLAINTEXT` (Local) |
+| SASL mechanism | `SCRAM-SHA-256` (Cloud) |
+
+### Topics
+The following topics must be created before running the full pipeline:
+
+| Topic Name | Purpose | Partitions | Retention |
+|---|---|---|---|
+| `cs2.gsi.events` | GSI bridge output | 1 | 1 hour |
+| `cs2.gsi.predictions` | Inference output | 1 | 1 hour |
+| `cs2.gsi.manual.requests` | UI manual requests | 1 | 1 hour |
+| `cs2.gsi.manual.responses` | Inference manual replies | 1 | 1 hour |
+
+### ACLs
+If using a managed service, the user requires:
+- `Topic: *` (All)
+- `Group: *` (All)
+- `Cluster: *` (Describe)
+
+---
+
+## Local Redpanda guide (Docker)
+
+For offline development or testing without Redpanda Cloud, you can run a local Redpanda instance using Docker.
+
+### 1. Build and run
+A custom Redpanda image is provided in `docker/redpanda/` (it includes auto-creation of topics).
+
+```powershell
+# Build the local broker image
+docker build -t cs2-redpanda docker/redpanda
+
+# Run the container
+docker run -d --name redpanda-cs2 -p 9092:9092 cs2-redpanda
+```
+
+### 2. Configure the bridge
+Update your `config/bridge-config.yaml` to point to the local instance:
+
+```yaml
+kafka:
+  bootstrapServers: "localhost:9092"
+  securityProtocol: ""   # leave blank for PLAINTEXT
+  saslMechanism: ""
+  saslUsername: ""
+  saslPassword: ""
+```
+
+### 3. Verification
+You can use `rpk` (Redpanda CLI) to check the cluster:
+```bash
+# List topics
+docker exec -it redpanda-cs2 rpk topic list
+```
+
+---
+
 ## CS2 GSI configuration
 
 CS2 sends GSI payloads based on a config file placed inside the CS2 installation.

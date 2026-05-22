@@ -4,6 +4,7 @@
 *.iws
 *.ipr
 .vscode/
+**/*.junie
 
 # OS files
 .DS_Store
@@ -28,3 +29,15 @@ Thumbs.db
 **/models/
 **/data/cs2/
 **/checkpoint/
+*.ps1
+
+# Markdown files
+**/*.md
+!**/README.md
+!**/PARQUET_SCHEMA.md
+
+# Agent files
+.junie/
+.claude/
+**/.junie/
+**/.claude/
