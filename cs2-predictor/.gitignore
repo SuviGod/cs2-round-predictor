@@ -1,0 +1,13 @@
+# Local overrides
+config/training-config.yaml
+.env
+
+target/
+models/
+data/cs2/*.parquet
+
+### IntelliJ IDEA ###
+.idea
+*.iws
+*.iml
+*.ipr

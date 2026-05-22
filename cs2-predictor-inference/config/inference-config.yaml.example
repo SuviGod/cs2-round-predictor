@@ -1,0 +1,28 @@
+spark:
+  appName: "cs2-predictor-inference"
+  master: "local[4]"
+  shufflePartitions: 4
+  triggerIntervalMs: 1000
+
+kafkaInput:
+  bootstrapServers: "localhost:9092"
+  topic: "cs2.gsi.events"
+  startingOffsets: "latest"
+  groupId: "cs2-predictor-inference"
+
+kafkaOutput:
+  bootstrapServers: "localhost:9092"
+  topic: "cs2.gsi.predictions"
+
+# Optional security settings
+# kafkaSecurity:
+#   securityProtocol: "SASL_SSL"
+#   saslMechanism: "SCRAM-SHA-256"
+#   saslUsername: "your-username"
+#   saslPassword: "your-password"
+
+model:
+  pipelineModelPath: "./model"
+
+output:
+  mode: "console"                  # "kafka" or "console"

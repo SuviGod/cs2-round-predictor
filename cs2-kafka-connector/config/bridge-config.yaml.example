@@ -1,0 +1,18 @@
+server:
+  port: 8080
+  endpointPath: "/gsi"
+  authToken: "PredictionModelSecretToken2026"
+  authEnabled: false               # set false to disable token validation (development only)
+  requireCompetitiveMode: true    # set false to allow non-competitive modes
+
+kafka:
+  bootstrapServers: "localhost:9092"
+  topic: "cs2.gsi.events"
+  acks: "all"
+  lingerMs: 5
+  compressionType: "lz4"
+  # Security (Optional)
+  # securityProtocol: "SASL_SSL"
+  # saslMechanism: "SCRAM-SHA-256"
+  # saslUsername: "your-username"
+  # saslPassword: "your-password"

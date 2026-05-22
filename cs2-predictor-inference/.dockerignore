@@ -1,0 +1,6 @@
+target/
+.git/
+.idea/
+cs2-predictor-ui/
+checkpoint/
+*.pem

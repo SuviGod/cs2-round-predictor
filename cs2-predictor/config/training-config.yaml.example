@@ -1,0 +1,33 @@
+spark:
+  appName: "cs2-predictor-trainer"
+  master: "local[*]"
+  shufflePartitions: 32
+  driverMemory: "8g"
+
+input:
+  parquetPath: "./data/cs2/cs2_snapshots.parquet"
+
+split:
+  trainFraction: 0.8
+  validationFraction: 0.1
+  testFraction: 0.1
+  seed: 42
+  cvFolds: 3
+
+model:
+  type: "logistic_regression"
+  maxIter: 100
+  hyperparameters:
+    regParam: [0.0, 0.001, 0.01, 0.1, 1.0]
+
+evaluation:
+  calibrationBins: 10
+  sliceBy:
+    - "bomb_planted"
+    - "alive_diff_bucket"
+    - "remaining_time_tertile"
+  writeReferencePredictions: true
+
+output:
+  modelDir: "./models/cs2-predictor"
+  overwriteExisting: true

@@ -1,0 +1,18 @@
+# Ignore Claude workspace files
+.claude
+
+# VS Code settings
+.vscode/
+
+# Demo inputs (ignore if you don't want to track demo .dem files)
+demos/
+
+# Python/Jupyter
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.env
+config.py
+
+# Data outputs
+cs2-snapshots/

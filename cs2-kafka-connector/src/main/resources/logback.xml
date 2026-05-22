@@ -1,0 +1,18 @@
+<configuration>
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>%d{HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n</pattern>
+        </encoder>
+    </appender>
+
+    <!--
+        Bridge-only debug logging. Enable with:
+            java -DLOG_LEVEL=DEBUG -jar cs2-gsi-bridge.jar
+        Third-party loggers (Kafka, Jetty) are unaffected and stay at INFO.
+    -->
+    <logger name="com.cs2predictor" level="${LOG_LEVEL:-INFO}"/>
+
+    <root level="INFO">
+        <appender-ref ref="CONSOLE"/>
+    </root>
+</configuration>

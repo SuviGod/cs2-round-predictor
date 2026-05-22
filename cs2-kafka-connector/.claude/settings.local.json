@@ -1,0 +1,24 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(docker --version)",
+      "Bash(docker run *)",
+      "Bash(docker exec redpanda-cs2 *)",
+      "Bash(mvn package *)",
+      "Bash(java -jar target/cs2-gsi-bridge-0.0.1-SNAPSHOT-shaded.jar)",
+      "Bash(echo \"Bridge PID: $!\")",
+      "Bash(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8080/gsi -H 'Content-Type: application/json' --data-binary @gsi-payload.txt)",
+      "Bash(pkill -f \"cs2-gsi-bridge.*shaded.jar\")",
+      "Bash(netstat -ano)",
+      "Bash(docker build *)",
+      "Bash(docker rm *)",
+      "Bash(awk 'NR>1 {print $2}')",
+      "Bash(awk -F: '{printf \"%d\\\\n\", strtonum\\(\"0x\"$NF\\)}')",
+      "Bash(docker port redpanda-cs2 *)",
+      "Bash(rpk *)",
+      "Read(//mnt/c/Users/vanom/IdeaProjects/**)",
+      "Bash(mvn compile *)",
+      "Bash(docker push *)"
+    ]
+  }
+}

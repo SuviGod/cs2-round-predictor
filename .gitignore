@@ -1,0 +1,30 @@
+# IDE files
+.idea/
+*.iml
+*.iws
+*.ipr
+.vscode/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Build artifacts and local configs (mostly handled by subprojects, but as a safety net)
+**/target/
+**/node_modules/
+**/__pycache__/
+**/.ipynb_checkpoints/
+**/.env
+**/*.yaml
+**/*.py
+!**/*.example.py
+!**/*.example.yaml
+!**/src/**/*.py
+!**/server.js
+
+# Specific data ignores
+**/demos/
+**/cs2-snapshots/
+**/models/
+**/data/cs2/
+**/checkpoint/
