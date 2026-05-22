@@ -231,46 +231,18 @@ docker exec -it redpanda-cs2 rpk topic list
 
 CS2 sends GSI payloads based on a config file placed inside the CS2 installation.
 
-**File name:** `gamestate_integration_cs2predictor.cfg`
+**Config file:** [gamestate_integration_spark.cfg](./gamestate_integration_spark.cfg)
 
-**Location:**
+**Installation location:**
 
 | Platform | Path |
 | --- | --- |
 | Windows | `C:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive\game\csgo\cfg\` |
 | Linux | `~/.steam/steam/steamapps/common/Counter-Strike Global Offensive/game/csgo/cfg/` |
 
-**File contents:**
+**Setup:**
 
-```
-"CS2 Predictor"
-{
-    "uri"               "http://127.0.0.1:8080/gsi"
-    "timeout"           "5.0"
-    "buffer"            "0.1"
-    "throttle"          "0.5"
-    "heartbeat"         "10.0"
-    "auth"
-    {
-        "token"         "PredictionModelSecretToken2026"
-    }
-    "data"
-    {
-        "provider"               "1"
-        "map"                    "1"
-        "map_round_wins"         "1"
-        "round"                  "1"
-        "player_id"              "1"
-        "player_state"           "1"
-        "allplayers_id"          "1"
-        "allplayers_state"       "1"
-        "allplayers_match_stats" "1"
-        "bomb"                   "1"
-        "phase_countdowns"       "1"
-    }
-}
-```
-
-- The `token` value must exactly match `server.authToken` in `bridge-config.yaml`.
-- If the bridge runs on a different machine than the game client, replace `127.0.0.1` with the bridge's IP address.
-- After placing the file, restart CS2 for the GSI integration to activate.
+1. Copy `gamestate_integration_spark.cfg` to the `cfg` folder of your CS2 installation.
+2. Ensure the `uri` in the file matches your bridge's IP and port.
+3. The `token` value must exactly match `server.authToken` in `bridge-config.yaml`.
+4. After placing the file, restart CS2 for the GSI integration to activate.
