@@ -1,0 +1,370 @@
+% =============================================================================
+% SECTION: Real-Time Processing and Event Pipeline
+%
+% WRITING PLAN (for agent use)
+% =============================================================================
+%
+% PURPOSE
+%   Describe the four-component real-time subsystem that takes live CS2 game
+%   state events, scores each game snapshot with the trained logistic regression
+%   model, and displays the resulting CT-win probability to the user in real time.
+%
+% SECTION STRUCTURE
+%   \subsection   — Real-Time Processing and Event Pipeline
+%     \subsubsection — System Overview           (general, no impl details; has diagram placeholder)
+%     \subsubsection — Message Broker            (Kafka role + topics)
+%     \subsubsection — GSI and Kafka Connector   (game → HTTP → Kafka bridge)
+%     \subsubsection — Spark Structured Streaming Processor  (core scoring engine)
+%     \subsubsection — User Interface            (Node/Express SSE server + browser frontend)
+%
+% TONE AND DEPTH
+%   Academic project report, not a user manual or API reference.
+%   Each component subsection should be 2–4 paragraphs:
+%   - what the component does and why it exists in the architecture
+%   - key design decisions and technical approach (enough for a reader to
+%     understand the implementation without reading the source code)
+%   - connection to adjacent components in the pipeline
+%   Avoid deployment details (a separate section covers this).
+%   Avoid bullet-point listings of features; write in flowing prose.
+%
+% =============================================================================
+% COMPONENT NOTES (source-verified, 2026-05-24)
+% =============================================================================
+%
+% [BROKER — Apache Kafka]
+%   Role: central, durable event bus decoupling all other components.
+%   Topics used in the system:
+%     - cs2.gsi.events          : raw GSI JSON from the game, key = steamId
+%     - cs2.gsi.predictions     : scored output, key = sessionKey,
+%                                 value = JSON {sessionKey, round, probCtWin, timestamp}
+%     - cs2.gsi.manual.requests : ad-hoc scoring requests from the UI
+%     - cs2.gsi.manual.responses: responses to above (correlated by correlationId)
+%   SASL/SCRAM authentication supported for external broker connections.
+%   Producer config: configurable acks, linger, compression (GsiEventProducer.java).
+%   Partitioning: steamId as key on the input topic ensures all events from
+%   one player session are routed to the same partition and therefore to the
+%   same Spark task in flatMapGroupsWithState.
+%
+% [GSI + KAFKA CONNECTOR — cs2-kafka-connector, Java 17 + Javalin]
+%   What GSI is: CS2's built-in HTTP-push mechanism. The game client sends a
+%   JSON payload to a configured HTTP endpoint after every state change.
+%   The payload contains map info, round phase, and per-player state.
+%   Connector role: receive GSI POSTs, filter noise, forward to Kafka.
+%   HTTP server: Javalin (single-endpoint, lightweight).
+%   Auth: shared-secret token validated from root.auth.token in the payload;
+%         configurable, can be disabled for local dev.
+%   Filtering (GsiEventFilter.isActionable):
+%     - map phase must be "live"   (drops lobby, warmup, halftime)
+%     - allplayers must be present (drops spectator-only payloads)
+%     - optionally requires mode == "competitive" (config flag)
+%   On pass: sends (steamId, rawJson) to Kafka topic asynchronously.
+%   On fail: 204 No Content (non-actionable, not an error); 400/403/500 for
+%   bad JSON / auth failure / Kafka error.
+%   The raw JSON is forwarded *unchanged* — no schema normalisation here.
+%
+% [SPARK STRUCTURED STREAMING PROCESSOR — cs2-predictor-inference, Java 17 + Spark 4.1]
+%   Role: the heart of the real-time system. Turns raw GSI JSON into model
+%   predictions, handling both stateless and stateful feature computation.
+%   Processing pipeline (Cs2InferenceApplication.main):
+%     Step 1 — GsiStreamReader.read(): Kafka structured streaming source,
+%              reads cs2.gsi.events, decodes value as STRING.
+%     Step 2 — GsiEventParser.parse(): parses GSI JSON into typed columns
+%              (round_phase, round_num, allplayers_json, ct_alive, t_alive,
+%              ct_total_hp, t_total_hp, bomb_planted, remaining_time,
+%              event_timestamp, session_key).
+%              Filters rows whose round_phase is not "live" or "bomb" at
+%              the structured-query level.
+%     Step 3 — StatelessFeatureExtractor.extract(): derives ct_alive,
+%              t_alive, ct_total_hp, t_total_hp, bomb_planted, remaining_time
+%              from the parsed columns. No cross-event state needed.
+%     Step 4 — SessionStateFunction.apply(): the stateful step.
+%              Uses flatMapGroupsWithState keyed on session_key.
+%              State class MatchSessionState holds:
+%                - currentRound, roundArchived (phase tracking)
+%                - killsAtRoundStart: Map<steamId, cumKills> — snapshotted
+%                  each freezetime to compute per-round kill deltas
+%                - playerHistory: Map<steamId, Deque<RoundStats(kills,dmg)>>
+%                  capped at 3 entries (the "prev3" window)
+%              Phase logic:
+%                "freezetime": if round advances, snapshot cumulative kills
+%                "over":       archive that round's kills+damage into history
+%                "live"/"bomb": compute prev3 sums for alive players per side
+%                              → emit one output row
+%              Serialisation note: Spark 4.x removed RowEncoder; workaround is
+%              to serialise rows to JSON strings (to_json / from_json) so the
+%              value encoder is Encoders.STRING() with no Kryo dependency.
+%              Session timeout: 4 hours processing time (covers match breaks).
+%     Step 5 — model.transform(): applies the loaded PipelineModel
+%              (VectorAssembler → StandardScaler → LogisticRegression).
+%              Extracts prob_ct_win = vector_to_array(probability)[1].
+%              Selects: session_key, round_num, event_timestamp, prob_ct_win.
+%     Step 6 — PredictionSink.write(): writes to cs2.gsi.predictions topic
+%              as JSON {sessionKey, round, probCtWin, timestamp}.
+%              Trigger: ProcessingTime(configurable ms).
+%   Manual prediction path: a daemon thread runs ManualRequestConsumer which
+%   listens on cs2.gsi.manual.requests, applies model.transform() to a
+%   single-row DataFrame, and publishes the result to cs2.gsi.manual.responses.
+%   This allows the UI to request a scored prediction for an arbitrary feature
+%   vector without going through the live GSI stream.
+%
+% [USER INTERFACE — cs2-predictor-ui, Node.js + Express + KafkaJS]
+%   Server role: bridge between Kafka and the browser. Stateful in-memory store
+%   for the duration of the server session (no persistent DB).
+%   Kafka consumer: KafkaJS, consumes cs2.gsi.predictions topic.
+%   On each message: stores prediction in allPredictions[], updates roundHistory,
+%   then broadcasts to all connected browser clients via SSE.
+%   SSE endpoint: GET /api/events — long-lived response with text/event-stream.
+%   REST endpoints:
+%     GET  /api/history  — returns allPredictions[] as JSON (seed on page load)
+%     POST /api/predict  — manual prediction; publishes to manual.requests topic,
+%                          waits for correlated response (10 s timeout)
+%     DELETE /api/history — clears in-memory store, broadcasts a 'clear' SSE event
+%   Browser frontend (vanilla JS + Bootstrap + Chart.js):
+%     - Main chart: CT win probability over wall-clock time, one dataset per
+%       session key, colour-coded from a fixed palette.
+%     - Per-round accordion: each round gets a mini chart (prob vs. tick number)
+%       that expands automatically when a new round is first seen.
+%     - Latest prediction panel: shows current probability as a coloured
+%       progress bar (green for CT-favoured, red for T-favoured).
+%     - Manual prediction form: accepts all 10 model features with client-side
+%       validation, POSTs to /api/predict, renders the scored result inline.
+%     - Live status indicator: SSE onopen/onerror toggle a pulsing dot.
+%     - History seed: on page load, fetches /api/history and replays past
+%       predictions so a late-joining browser sees the full session context.
+%
+% =============================================================================
+% WRITING INSTRUCTIONS FOR THE AGENT FILLING THIS IN
+% =============================================================================
+%
+% 1. Replace each TODO comment below with finished LaTeX prose.
+% 2. Keep subsection titles exactly as written (the user may reference them
+%    in the rest of the report).
+% 3. The diagram placeholder in System Overview must stay — the user will
+%    insert the actual figure file themselves.
+% 4. Do not add a deployment subsection; that lives in a separate section.
+% 5. Do not use itemize/enumerate for the main narrative. Tables are fine for
+%    compact reference material (e.g., topic names).
+% 6. Use \texttt{} for component names, class names, topic names, and field
+%    names when first introduced; plain text thereafter.
+% 7. Cross-references to the offline training section:
+%    - The PipelineModel loaded at startup is the artefact produced by the
+%      offline trainer (cs2-predictor). Say so once in the Spark subsection.
+%    - The ten features fed to the model are identical to those used in
+%      training. Mention this briefly to show end-to-end consistency.
+% 8. Calibration note (relevant in Spark subsection): because the model is
+%    logistic regression, probCtWin is a natively calibrated probability —
+%    no separate calibration step is needed at inference time either.
+%
+% =============================================================================
+
+\section{Real-Time Processing and Prediction Pipeline}
+\label{sec:realtime}
+% ---------------------------------------------------------------------------
+
+The real-time part of the system takes live game events from a running CS2
+match and produces a CT-win probability that updates as the round unfolds,
+showing the result in a browser dashboard.
+The pipeline has four components: a bridge that receives game events and
+passes them to a message broker; the broker itself, which connects everything
+together; a stream-processing engine that scores each event using the trained
+model; and a web server that shows the predictions to the user.
+
+None of the components talk to each other directly---all data moves through
+the broker.
+This means any one of them can be restarted or updated without taking down
+the rest of the system.
+It also means the stream processor can be stopped to load a new model version
+while the bridge keeps collecting events, so nothing is lost in the meantime.
+
+The stream processor uses the model trained by the offline training application
+described in the previous section.
+The features it expects at runtime are exactly the same as the ones the model
+was trained on, so the scaling parameters learned during training apply
+directly to live data.
+Figure~\ref{fig:realtime:architecture} shows the overall data flow.
+
+% Diagram placeholder — user will supply the figure file.
+\begin{figure}[h]
+    \centering
+    % \includegraphics[width=\textwidth]{figures/realtime_architecture.pdf}
+    \caption{Architecture of the real-time processing pipeline.}
+    \label{fig:realtime:architecture}
+\end{figure}
+
+% ---------------------------------------------------------------------------
+\subsection{Message Broker}
+\label{sec:realtime:broker}
+% ---------------------------------------------------------------------------
+
+All communication between components goes through Apache Kafka topics, listed
+in Table~\ref{tab:kafka:topics}.
+The main data path is straightforward: the connector writes raw game events
+to \texttt{cs2.gsi.events}, the stream processor reads them, scores each event,
+and writes predictions to \texttt{cs2.gsi.predictions}, and the UI server picks
+those up and sends them to browsers.
+The other two topics handle manual prediction requests: the UI server puts a
+request on \path{cs2.gsi.manual.requests} and the stream processor replies on
+\path{cs2.gsi.manual.responses}, with a UUID tying request to response.
+Events on \texttt{cs2.gsi.events} are keyed by Steam~ID, which causes Kafka
+to route all events from the same player session to the same partition.
+This is important for the stateful processing step, which needs to see all
+events from a session in one place to keep track of match history correctly.
+
+\begin{table}[h]
+    \centering
+    \begin{tabular}{lll}
+        \hline
+        \textbf{Topic} & \textbf{Producer} & \textbf{Consumer} \\
+        \hline
+        \texttt{cs2.gsi.events}           & GSI connector    & Spark processor \\
+        \texttt{cs2.gsi.predictions}      & Spark processor  & UI server \\
+        \texttt{cs2.gsi.manual.requests}  & UI server        & Spark processor \\
+        \texttt{cs2.gsi.manual.responses} & Spark processor  & UI server \\
+        \hline
+    \end{tabular}
+    \caption{Kafka topics and their producers and consumers.}
+    \label{tab:kafka:topics}
+\end{table}
+
+% ---------------------------------------------------------------------------
+\subsection{Game State Integration and Kafka Connector}
+\label{sec:realtime:connector}
+% ---------------------------------------------------------------------------
+
+Counter-Strike~2 has a built-in mechanism called Game State Integration
+(GSI) that lets the game send match data to an external HTTP endpoint.
+When GSI is configured, the game client sends a POST request to a specified
+URL several times per second during a match.
+Each request carries a JSON snapshot with information about the current map
+phase, the round, the bomb, and the state of every player---health, team,
+kills, and damage dealt in the round so far.
+
+The \texttt{cs2-kafka-connector} sits between the game client and the Kafka
+broker, running a small HTTP server built with \texttt{Javalin}.
+Its job is to receive these GSI posts, filter out the ones that are not
+useful, and forward the rest to Kafka.
+Not every GSI event is worth processing: the game sends updates during
+warmup, between rounds, at halftime, and in spectator-only sessions, none of
+which carry information relevant to the prediction.
+Only events from an active round with a full set of player data are kept; the
+rest are silently acknowledged and discarded.
+There is also an optional flag that limits forwarding to competitive-mode
+matches, since that is the mode the model was trained on.
+
+The connector does not modify the payload in any way---it is forwarded to
+Kafka exactly as received.
+This keeps the connector simple and stateless; any interpretation of the data
+happens downstream in the stream processor.
+A shared-secret token in the JSON payload can be checked to reject requests
+from unauthorised sources before anything is written to Kafka.
+
+% ---------------------------------------------------------------------------
+\subsection{Spark Structured Streaming Processor}
+\label{sec:realtime:spark}
+% ---------------------------------------------------------------------------
+
+\texttt{Cs2InferenceApplication} is where the actual prediction happens.
+When it starts, it loads the trained model from the offline training component
+and keeps it in memory for the duration of the run.
+Game events then pass through four stages before a prediction is produced.
+
+\paragraph{Data ingestion and event filtering.}
+\texttt{GsiStreamReader} reads raw game events from the Kafka topic as a
+continuous stream.
+Each message is a JSON snapshot of the full match state at some moment during
+the game.
+\texttt{GsiEventParser} then parses the JSON and drops events that are not
+useful for scoring.
+CS2 reports game state during all sorts of phases---freeze time, warmup,
+halftime---where there is no active round to predict on.
+Only events in the \emph{live} phase (mid-round) or the \emph{bomb} phase
+(post-plant) are kept and passed on.
+
+\paragraph{Stateless feature extraction.}
+Six of the ten model features can be read straight from a single event without
+looking at any previous data (\texttt{StatelessFeatureExtractor}).
+These are the alive player counts on each side, their total hit points, whether
+the bomb is planted, and how much time is left in the round.
+Each event snapshot already contains all of this, so no history is needed.
+
+\paragraph{Stateful feature extraction.}
+The other four features are trickier: they are the kills and damage done over
+the last three rounds by the players who are still alive now, summed per team
+(\texttt{SessionStateFunction}).
+These numbers span multiple rounds, so the processor needs to remember what
+happened in previous rounds as the match goes on.
+
+One option would be to use Spark's sliding window aggregations, which collect
+events over a fixed time interval.
+But that does not work well here.
+Rounds in CS2 can last anywhere from a few seconds---if one side is wiped
+quickly---to over two minutes if the round goes to time.
+A time-based window would regularly cut across round boundaries, mixing data
+from different rounds together or splitting a single round in two.
+A count-based window has the same issue, since the number of events per round
+varies just as much.
+What we really need is a window that is defined by the game's own phase
+transitions, not by time or event count.
+
+Spark's \texttt{flatMapGroupsWithState} operator makes this possible.
+Unlike a regular window, it gives the developer full control over a persistent
+state object that is kept per group---in our case, per match session.
+For each incoming batch of events, a custom function is called with access to
+that state.
+The function can read and update it however it likes, and it decides how many
+output rows to produce.
+
+We use this to maintain a short history of each player's round-level kills and
+damage in a buffer capped at three rounds (\texttt{MatchSessionState}).
+The logic follows the game's own phase structure.
+At the start of a new round (freeze time), the function records each player's
+current cumulative kill count, so that the kills earned in the coming round can
+be computed as the difference.
+At the end of a round, those per-round numbers are written into the player's
+history, and the oldest entry is dropped once three rounds are stored.
+During live play, the function sums up the history entries for alive players on
+each team and emits a complete feature row ready for the model.
+Sessions that have been inactive for four hours are automatically cleaned up,
+which is enough to cover any reasonable break between maps.
+
+\paragraph{Prediction and output.}
+With a full ten-feature row available, the model is applied in a single call
+through the loaded \texttt{PipelineModel}.
+This runs feature scaling and logistic regression internally and returns a
+CT-win probability.
+Since logistic regression is used, the output is already a calibrated
+probability---no extra step is needed to convert it.
+Results are written to the Kafka predictions topic as JSON
+(\texttt{PredictionSink}).
+
+\texttt{ManualRequestConsumer} handles on-demand scoring requests from the
+browser.
+Requests come in over a separate Kafka topic, get scored with the same model,
+and the result is sent back---useful for trying out hypothetical game states
+without a live match running.
+
+% ---------------------------------------------------------------------------
+\subsection{User Interface}
+\label{sec:realtime:ui}
+% ---------------------------------------------------------------------------
+
+The UI is a Node.js and \texttt{Express} server that reads predictions from
+Kafka using \texttt{KafkaJS} and pushes them to the browser over Server-Sent
+Events (SSE).
+The frontend is plain JavaScript with Bootstrap and Chart.js, with no
+additional frameworks.
+It also includes a form where the user can enter feature values manually and
+get a prediction back from the model without a live game running.
+
+\begin{figure}[h]
+    \centering
+    % \includegraphics[width=\textwidth]{figures/ui_screenshot.png}
+    \caption{The prediction dashboard during a live match.
+    The main chart (top) shows CT-win probability over time, with one
+    colour-coded line per active session.
+    The latest prediction panel (top right) displays the current probability
+    as a numerical readout and a colour-coded progress bar.
+    The per-round accordion (bottom) expands to show how the probability
+    evolved tick by tick within each individual round.}
+    \label{fig:ui:screenshot}
+\end{figure}
